@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-//go:fix inline
-func ptr[T any](v T) *T { return new(v) }
-
 // TestEndpoints 钉住每个方法实际打到的 HTTP 方法与路径。
 //
 // 路径或方法写错，编译器不会有任何意见，支付宝只会回一个 404 或验签失败，
@@ -92,10 +89,10 @@ func TestEndpoints(t *testing.T) {
 			c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 				gotMethod, gotPath, gotQuery = r.Method, r.URL.Path, r.URL.RawQuery
 				signResponse(t, w, alipayKey(t), `{}`)
-				io.WriteString(w, `{}`)
+				_, _ = io.WriteString(w, `{}`)
 			})
 
-			if err := tt.call(context.Background(), c); err != nil {
+			if err := tt.call(t.Context(), c); err != nil {
 				t.Fatalf("调用失败: %v", err)
 			}
 			if gotMethod != tt.wantMethod {
@@ -118,10 +115,10 @@ func TestBillDownloadURLOmitsEmptyParams(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		gotQuery = r.URL.RawQuery
 		signResponse(t, w, alipayKey(t), `{}`)
-		io.WriteString(w, `{}`)
+		_, _ = io.WriteString(w, `{}`)
 	})
 
-	if _, err := c.BillDownloadURL(context.Background(), &BillDownloadURLRequest{BillType: new("trade")}); err != nil {
+	if _, err := c.BillDownloadURL(t.Context(), &BillDownloadURLRequest{BillType: new("trade")}); err != nil {
 		t.Fatalf("调用失败: %v", err)
 	}
 	if gotQuery != "bill_type=trade" {

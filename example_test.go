@@ -84,7 +84,7 @@ func ExampleClient_ParseNotification() {
 
 		if !n.Paid() {
 			// 支付宝会为交易的多个阶段发通知，这里只是还没付。
-			fmt.Fprint(w, alipay.NotifySuccess)
+			_, _ = fmt.Fprint(w, alipay.NotifySuccess)
 			return
 		}
 
@@ -103,7 +103,7 @@ func ExampleClient_ParseNotification() {
 		}
 
 		// 处理成功后必须原样回这七个字节，否则支付宝会在 24 小时内反复重投。
-		fmt.Fprint(w, alipay.NotifySuccess)
+		_, _ = fmt.Fprint(w, alipay.NotifySuccess)
 	})
 }
 
