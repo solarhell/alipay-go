@@ -22,6 +22,7 @@ type retryServer struct {
 }
 
 func (rs *retryServer) handler(t *testing.T) http.HandlerFunc {
+	t.Helper()
 	return func(w http.ResponseWriter, r *http.Request) {
 		rs.mu.Lock()
 		rs.hits++
@@ -30,17 +31,15 @@ func (rs *retryServer) handler(t *testing.T) http.HandlerFunc {
 		rs.mu.Unlock()
 		if n <= rs.failTimes {
 			w.WriteHeader(rs.failStatus)
-			io.WriteString(w, rs.failBody)
+			_, _ = io.WriteString(w, rs.failBody)
 			return
 		}
 		signResponse(t, w, alipayKey(t), `{"ok":true}`)
-		io.WriteString(w, `{"ok":true}`)
+		_, _ = io.WriteString(w, `{"ok":true}`)
 	}
 }
 
 func (rs *retryServer) count() int { rs.mu.Lock(); defer rs.mu.Unlock(); return rs.hits }
-
-func noBackoff(*Client) {}
 
 func newRetryClient(t *testing.T, rs *retryServer, opts ...Option) *Client {
 	t.Helper()
@@ -59,7 +58,7 @@ func TestRetryOnRateLimitThenSucceed(t *testing.T) {
 	rs := &retryServer{failTimes: 2, failStatus: 400, failBody: `{"code":"app-call-limited","message":"调用次数超限"}`}
 	c := newRetryClient(t, rs)
 
-	if err := c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/query", nil, map[string]string{"a": "b"}, nil); err != nil {
+	if err := c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/query", nil, map[string]string{"a": "b"}, nil); err != nil {
 		t.Fatalf("两次限流后应成功，得到 %v", err)
 	}
 	if got := rs.count(); got != 3 {
@@ -79,7 +78,7 @@ func TestRetryGivesUpAfterMax(t *testing.T) {
 	rs := &retryServer{failTimes: 100, failStatus: 429, failBody: `{"code":"method-call-limited","message":"x"}`}
 	c := newRetryClient(t, rs)
 
-	err := c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil)
+	err := c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil)
 	if !IsCode(err, CodeMethodCallLimited) {
 		t.Fatalf("期望 method-call-limited，得到 %v", err)
 	}
@@ -93,7 +92,7 @@ func TestNoRetryOnIndeterminate(t *testing.T) {
 	rs := &retryServer{failTimes: 100, failStatus: 500, failBody: `{"code":"ACQ.SYSTEM_ERROR","message":"系统异常"}`}
 	c := newRetryClient(t, rs)
 
-	err := c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/precreate", nil, map[string]string{"a": "b"}, nil)
+	err := c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/precreate", nil, map[string]string{"a": "b"}, nil)
 	if !Indeterminate(err) {
 		t.Fatalf("期望结果未知，得到 %v", err)
 	}
@@ -109,7 +108,7 @@ func TestNoRetryOnTransportError(t *testing.T) {
 	// 让请求根本发不出去
 	c.baseURL = "http://127.0.0.1:1"
 
-	err := c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/precreate", nil, nil, nil)
+	err := c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/precreate", nil, nil, nil)
 	if _, ok := errors.AsType[*TransportError](err); !ok {
 		t.Fatalf("期望 TransportError，得到 %T", err)
 	}
@@ -124,7 +123,7 @@ func TestRetryRespectsContext(t *testing.T) {
 	c := newRetryClient(t, rs)
 	c.retryBackoff = func(int) time.Duration { return 5 * time.Second }
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	start := time.Now()
 	err := c.do(ctx, http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil)
@@ -144,7 +143,7 @@ func TestWithMaxRetriesZeroDisables(t *testing.T) {
 	rs := &retryServer{failTimes: 100, failStatus: 400, failBody: `{"code":"app-call-limited","message":"x"}`}
 	c := newRetryClient(t, rs, WithMaxRetries(0))
 
-	if err := c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil); !IsCode(err, CodeAppCallLimited) {
+	if err := c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil); !IsCode(err, CodeAppCallLimited) {
 		t.Fatalf("期望 app-call-limited，得到 %v", err)
 	}
 	if got := rs.count(); got != 1 {

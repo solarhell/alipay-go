@@ -233,7 +233,7 @@ func (c *Client) attempt(ctx context.Context, method, path, target string, body 
 	if err != nil {
 		return &TransportError{Op: path, Err: err}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {

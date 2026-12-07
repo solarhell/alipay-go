@@ -1,7 +1,6 @@
 package alipay
 
 import (
-	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -133,13 +132,13 @@ func TestRequestIsVerifiable(t *testing.T) {
 				}
 
 				signResponse(t, w, alipayKey(t), `{"trade_no":"2026"}`)
-				io.WriteString(w, `{"trade_no":"2026"}`)
+				_, _ = io.WriteString(w, `{"trade_no":"2026"}`)
 			})
 
 			var out struct {
 				TradeNo string `json:"trade_no"`
 			}
-			if err := c.do(context.Background(), tt.method, tt.path, tt.query, tt.in, &out); err != nil {
+			if err := c.do(t.Context(), tt.method, tt.path, tt.query, tt.in, &out); err != nil {
 				t.Fatalf("do: %v", err)
 			}
 			if out.TradeNo != "2026" {
@@ -154,9 +153,9 @@ func TestResponseVerification(t *testing.T) {
 		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 			// 按小额签名，却发出大额报文——中间人改金额正是这个形状。
 			signResponse(t, w, alipayKey(t), `{"total_amount":"0.01"}`)
-			io.WriteString(w, `{"total_amount":"9999.00"}`)
+			_, _ = io.WriteString(w, `{"total_amount":"9999.00"}`)
 		})
-		err := c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil)
+		err := c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil)
 		if !errors.Is(err, ErrSignature) {
 			t.Fatalf("期望 ErrSignature，得到 %v", err)
 		}
@@ -164,9 +163,9 @@ func TestResponseVerification(t *testing.T) {
 
 	t.Run("成功响应没有签名头必须被拒", func(t *testing.T) {
 		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-			io.WriteString(w, `{"trade_status":"TRADE_SUCCESS"}`)
+			_, _ = io.WriteString(w, `{"trade_status":"TRADE_SUCCESS"}`)
 		})
-		err := c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil)
+		err := c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil)
 		if !errors.Is(err, ErrSignature) {
 			t.Fatalf("期望 ErrSignature，得到 %v", err)
 		}
@@ -180,9 +179,9 @@ func TestResponseVerification(t *testing.T) {
 		}
 		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 			signResponse(t, w, other, `{"ok":true}`)
-			io.WriteString(w, `{"ok":true}`)
+			_, _ = io.WriteString(w, `{"ok":true}`)
 		})
-		if err := c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil); !errors.Is(err, ErrSignature) {
+		if err := c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil); !errors.Is(err, ErrSignature) {
 			t.Fatalf("期望 ErrSignature，得到 %v", err)
 		}
 	})
@@ -194,10 +193,10 @@ func TestErrorResponse(t *testing.T) {
 		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 			signResponse(t, w, alipayKey(t), body)
 			w.WriteHeader(http.StatusNotFound)
-			io.WriteString(w, body)
+			_, _ = io.WriteString(w, body)
 		})
 
-		err := c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil)
+		err := c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil)
 		var e *Error
 		if !errors.As(err, &e) {
 			t.Fatalf("期望 *Error，得到 %T: %v", err, err)
@@ -227,10 +226,10 @@ func TestErrorResponse(t *testing.T) {
 		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 			signResponse(t, w, alipayKey(t), body)
 			w.WriteHeader(http.StatusInternalServerError)
-			io.WriteString(w, body)
+			_, _ = io.WriteString(w, body)
 		})
 
-		err := c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/precreate", nil, nil, nil)
+		err := c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/precreate", nil, nil, nil)
 		if !Indeterminate(err) {
 			t.Errorf("ACQ.SYSTEM_ERROR 未被判为结果未知: %v", err)
 		}
@@ -244,10 +243,10 @@ func TestErrorResponse(t *testing.T) {
 		// 报成"验签失败"，那会掩盖真正的原因。
 		c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
-			io.WriteString(w, "<html>502 Bad Gateway</html>")
+			_, _ = io.WriteString(w, "<html>502 Bad Gateway</html>")
 		})
 
-		err := c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil)
+		err := c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/query", nil, nil, nil)
 		if errors.Is(err, ErrSignature) {
 			t.Fatalf("网关错误被误报成验签失败: %v", err)
 		}
@@ -273,7 +272,7 @@ func TestTransportFailureIsIndeterminate(t *testing.T) {
 	}
 	srv.Close()
 
-	err = c.do(context.Background(), http.MethodPost, "/v3/alipay/trade/precreate", nil, map[string]string{"a": "b"}, nil)
+	err = c.do(t.Context(), http.MethodPost, "/v3/alipay/trade/precreate", nil, map[string]string{"a": "b"}, nil)
 	if _, ok := errors.AsType[*TransportError](err); !ok {
 		t.Fatalf("期望 *TransportError，得到 %T: %v", err, err)
 	}

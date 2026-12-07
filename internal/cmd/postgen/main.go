@@ -85,7 +85,7 @@ func extractCodes(f *ast.File) []string {
 			// default 响应都引用的 CommonErrorTypeCode（网关公共码：限流、签名、鉴权、
 			// 网关未知错误……）。后者曾被漏掉——2026-09-07 才发现限流码 app-call-limited /
 			// method-call-limited 就在这张表里，而此前的实测与检索都没找到它。
-			if !ok || !(strings.HasSuffix(ident.Name, "ErrorResponseModelCode") || ident.Name == "CommonErrorTypeCode") {
+			if !ok || (!strings.HasSuffix(ident.Name, "ErrorResponseModelCode") && ident.Name != "CommonErrorTypeCode") {
 				continue
 			}
 			for _, v := range vs.Values {
