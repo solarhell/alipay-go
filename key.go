@@ -27,7 +27,7 @@ func ParsePrivateKey(key string) (*rsa.PrivateKey, error) {
 		return nil, fmt.Errorf("alipay: 解析应用私钥: %w", err)
 	}
 
-	if k, err := x509.ParsePKCS1PrivateKey(der); err == nil {
+	if k, pkcs1Err := x509.ParsePKCS1PrivateKey(der); pkcs1Err == nil {
 		return k, nil
 	}
 	k, err := x509.ParsePKCS8PrivateKey(der)
@@ -55,14 +55,14 @@ func ParsePublicKey(key string) (*rsa.PublicKey, error) {
 		return nil, fmt.Errorf("alipay: 解析支付宝公钥: %w", err)
 	}
 
-	if k, err := x509.ParsePKIXPublicKey(der); err == nil {
+	if k, pkixErr := x509.ParsePKIXPublicKey(der); pkixErr == nil {
 		rsaKey, ok := k.(*rsa.PublicKey)
 		if !ok {
 			return nil, fmt.Errorf("alipay: 解析支付宝公钥: 需要 RSA 密钥，得到 %T", k)
 		}
 		return rsaKey, nil
 	}
-	if k, err := x509.ParsePKCS1PublicKey(der); err == nil {
+	if k, pkcs1Err := x509.ParsePKCS1PublicKey(der); pkcs1Err == nil {
 		return k, nil
 	}
 	return nil, errors.New("alipay: 解析支付宝公钥: 内容无法识别为 RSA 公钥，" +

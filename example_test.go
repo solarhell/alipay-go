@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -12,7 +12,12 @@ import (
 	"github.com/solarhell/alipay-go"
 )
 
+// 以下示例需要真实的商户密钥和支付宝网关，只编译、不运行，没有可校验的输出。
+
+//nolint:testableexamples // 需要真实商户密钥，只作文档展示，没有确定的输出
 func ExampleNew() {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+
 	client, err := alipay.New(
 		os.Getenv("ALIPAY_APP_ID"),
 		os.Getenv("ALIPAY_PRIVATE_KEY"), // 应用私钥
@@ -20,47 +25,60 @@ func ExampleNew() {
 		alipay.WithSandbox(),            // 生产环境去掉这行
 	)
 	if err != nil {
-		log.Fatal(err)
+		logger.Error("创建客户端失败", "err", err)
+		return
 	}
 	_ = client
 }
 
 // 扫码支付：预下单拿到二维码码串。
+//
+//nolint:testableexamples // 需要真实网关，只作文档展示，没有确定的输出
 func ExampleClient_Precreate() {
 	var client *alipay.Client // 见 ExampleNew
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	// 字段都是指针，Go 1.26 起可以直接用 new(表达式) 取地址。
-	resp, err := client.Precreate(context.Background(), &alipay.PrecreateRequest{
-		OutTradeNo:  new("T20260828001"), // 商户订单号，全局唯一
-		TotalAmount: new("0.01"),         // 单位元，字符串避免浮点误差
-		Subject:     new("测试商品"),
-	})
+	req := new(alipay.PrecreateRequest)
+	req.OutTradeNo = new("T20260828001") // 商户订单号，全局唯一
+	req.TotalAmount = new("0.01")        // 单位元，字符串避免浮点误差
+	req.Subject = new("测试商品")
+
+	resp, err := client.Precreate(ctx, req)
 	if err != nil {
 		// 结果未知时订单可能已经建好了，换个订单号重下会变成两笔。
 		if alipay.Indeterminate(err) {
-			log.Printf("下单结果未知，改用同一订单号查询确认: %v", err)
+			logger.WarnContext(ctx, "下单结果未知，改用同一订单号查询确认", "err", err)
 			return
 		}
-		log.Fatal(err)
+		logger.ErrorContext(ctx, "下单失败", "err", err)
+		return
 	}
 
 	fmt.Println("二维码码串:", *resp.QrCode)
 }
 
 // 主动查询，兼作异步通知的兜底。
+//
+//nolint:testableexamples // 需要真实网关，只作文档展示，没有确定的输出
 func ExampleClient_Query() {
 	var client *alipay.Client
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	resp, err := client.Query(context.Background(), &alipay.QueryRequest{
-		OutTradeNo: new("T20260828001"),
-	})
+	req := new(alipay.QueryRequest)
+	req.OutTradeNo = new("T20260828001")
+
+	resp, err := client.Query(ctx, req)
 	if err != nil {
 		// 订单还没被支付宝创建时会返回这个码，属于正常情况。
 		if alipay.IsCode(err, alipay.CodeACQTradeNotExist) {
 			fmt.Println("交易尚未创建")
 			return
 		}
-		log.Fatal(err)
+		logger.ErrorContext(ctx, "查询失败", "err", err)
+		return
 	}
 
 	// 只有 TRADE_SUCCESS / TRADE_FINISHED 算收到钱。
@@ -70,6 +88,8 @@ func ExampleClient_Query() {
 }
 
 // 处理异步通知。
+//
+//nolint:testableexamples // 需要真实网关推送的通知，只作文档展示，没有确定的输出
 func ExampleClient_ParseNotification() {
 	var client *alipay.Client
 
@@ -96,7 +116,7 @@ func ExampleClient_ParseNotification() {
 		}
 
 		// 通知会重复送达，发货逻辑必须幂等。
-		if err := deliverOnce(order); err != nil {
+		if deliverErr := deliverOnce(order); deliverErr != nil {
 			// 没处理成功就别回 success，支付宝会重投。
 			http.Error(w, "retry later", http.StatusInternalServerError)
 			return
@@ -108,38 +128,47 @@ func ExampleClient_ParseNotification() {
 }
 
 // 退款：靠 out_request_no 幂等。
+//
+//nolint:testableexamples // 需要真实网关，只作文档展示，没有确定的输出
 func ExampleClient_Refund() {
 	var client *alipay.Client
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	req := &alipay.RefundRequest{
-		OutTradeNo:   new("T20260828001"),
-		RefundAmount: new("0.01"),
-		// 同一笔退款重试时必须传同一个 out_request_no，换一个就是再退一笔。
-		OutRequestNo: new("R20260828001"),
-	}
+	req := new(alipay.RefundRequest)
+	req.OutTradeNo = new("T20260828001")
+	req.RefundAmount = new("0.01")
+	// 同一笔退款重试时必须传同一个 out_request_no，换一个就是再退一笔。
+	req.OutRequestNo = new("R20260828001")
 
-	_, err := client.Refund(context.Background(), req)
+	_, err := client.Refund(ctx, req)
 	if alipay.Indeterminate(err) {
 		// 不要直接重发，先查这笔退款到底成没成。
 		time.Sleep(2 * time.Second)
-		if _, qerr := client.RefundQuery(context.Background(), &alipay.RefundQueryRequest{
-			OutTradeNo:   req.OutTradeNo,
-			OutRequestNo: req.OutRequestNo,
-		}); qerr != nil {
-			log.Printf("退款结果未知且查询失败，需人工核对: %v", qerr)
+		query := new(alipay.RefundQueryRequest)
+		query.OutTradeNo = req.OutTradeNo
+		query.OutRequestNo = req.OutRequestNo
+		if _, qerr := client.RefundQuery(ctx, query); qerr != nil {
+			logger.ErrorContext(ctx, "退款结果未知且查询失败，需人工核对", "err", qerr)
 		}
 		return
 	}
 	if err != nil {
-		log.Fatal(err)
+		logger.ErrorContext(ctx, "退款失败", "err", err)
 	}
 }
 
 // 错误处理的三种分支。
+//
+//nolint:testableexamples // 需要真实网关，只作文档展示，没有确定的输出
 func Example_errorHandling() {
 	var client *alipay.Client
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	_, err := client.Query(context.Background(), &alipay.QueryRequest{OutTradeNo: new("T1")})
+	req := new(alipay.QueryRequest)
+	req.OutTradeNo = new("T1")
+	_, err := client.Query(ctx, req)
 
 	switch {
 	case err == nil:
@@ -157,12 +186,17 @@ func Example_errorHandling() {
 	default:
 		// 终态失败，按业务处理。
 		if e, ok := errors.AsType[*alipay.Error](err); ok {
-			log.Printf("错误码 %s: %s (trace %s)", e.Code, e.Message, e.RequestID)
+			logger.ErrorContext(ctx, "业务错误", "code", e.Code, "message", e.Message, "trace", e.RequestID)
 		}
 	}
 }
 
 type order struct{ Amount string }
 
-func loadOrder(outTradeNo string) (*order, error) { return nil, nil }
-func deliverOnce(o *order) error                  { return nil }
+func loadOrder(outTradeNo string) (*order, error) {
+	if outTradeNo == "" {
+		return nil, errors.New("订单不存在")
+	}
+	return &order{Amount: "0.01"}, nil
+}
+func deliverOnce(_ *order) error { return nil }

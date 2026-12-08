@@ -1,6 +1,10 @@
-package alipay
+package alipay_test
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/solarhell/alipay-go"
+)
 
 // TestObservedCodesDifferFromSpec 钉住实测值与规范枚举值的差异。
 //
@@ -8,15 +12,18 @@ import "testing"
 // 就是为了拦住那一刀：它们本来就该不一样，规范写的那个线上根本不返回，改成
 // 一致就等于把判断改回漏判。
 func TestObservedCodesDifferFromSpec(t *testing.T) {
+	t.Parallel()
+
 	pairs := []struct {
 		name           string
-		spec, observed Code
+		spec, observed alipay.Code
 	}{
-		{"账单不存在", CodeBillNotExist, CodeBillNotExistObserved},
-		{"入参不合法", CodeInvailidArguments, CodeInvalidArgumentsObserved},
+		{"账单不存在", alipay.CodeBillNotExist, alipay.CodeBillNotExistObserved},
+		{"入参不合法", alipay.CodeInvailidArguments, alipay.CodeInvalidArgumentsObserved},
 	}
 	for _, p := range pairs {
 		t.Run(p.name, func(t *testing.T) {
+			t.Parallel()
 			if p.spec == p.observed {
 				t.Errorf("规范值与实测值变得相同了（都是 %q）。"+
 					"若确认支付宝已改为按规范返回，请连同 code_observed.go 的说明一起更新，"+
@@ -34,12 +41,14 @@ func TestObservedCodesDifferFromSpec(t *testing.T) {
 // 这些值是向真实环境发请求得到的，不是推导出来的，所以只能靠断言字面量来防止
 // 被无意改动。
 func TestObservedCodesMatchExpectedLiterals(t *testing.T) {
+	t.Parallel()
+
 	for _, tt := range []struct {
-		got  Code
+		got  alipay.Code
 		want string
 	}{
-		{CodeBillNotExistObserved, "isp.bill_not_exist"},
-		{CodeInvalidArgumentsObserved, "invalid_arguments"},
+		{alipay.CodeBillNotExistObserved, "isp.bill_not_exist"},
+		{alipay.CodeInvalidArgumentsObserved, "invalid_arguments"},
 	} {
 		if string(tt.got) != tt.want {
 			t.Errorf("实测常量 = %q, 期望 %q", tt.got, tt.want)

@@ -24,10 +24,6 @@ type signer struct {
 	appID     string
 	appCertSN string // 仅证书模式需要，公钥模式为空
 	key       *rsa.PrivateKey
-
-	// 时间与随机数抽出来，测试才能拿到确定的签名内容。
-	now      func() time.Time
-	newNonce func() (string, error)
 }
 
 func newSigner(appID string, key *rsa.PrivateKey, appCertSN string) *signer {
@@ -35,8 +31,6 @@ func newSigner(appID string, key *rsa.PrivateKey, appCertSN string) *signer {
 		appID:     appID,
 		appCertSN: appCertSN,
 		key:       key,
-		now:       time.Now,
-		newNonce:  newNonce,
 	}
 }
 
@@ -49,12 +43,12 @@ func newSigner(appID string, key *rsa.PrivateKey, appCertSN string) *signer {
 // 签名内容的每一段后面都跟一个换行，包括最后一段——报文体为空时留下的正是一个
 // 空行，这不是笔误，服务端按同样的规则重建待签串。
 func (s *signer) authorization(method, target string, body []byte, appAuthToken string) (string, error) {
-	nonce, err := s.newNonce()
+	nonce, err := newNonce()
 	if err != nil {
 		return "", fmt.Errorf("alipay: 生成 nonce: %w", err)
 	}
 
-	authString := s.authString(nonce, s.now())
+	authString := s.authString(nonce, time.Now())
 
 	sign, err := s.sign(buildSignContent(authString, method, target, body, appAuthToken))
 	if err != nil {
@@ -136,7 +130,7 @@ func verifySignature(pub *rsa.PublicKey, timestamp, nonce, signature string, bod
 	}
 
 	digest := sha256.Sum256([]byte(sb.String()))
-	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig); err != nil {
+	if rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig) != nil {
 		return fmt.Errorf("%w: 报文与签名不匹配，可能被篡改，也可能配置了错误的支付宝公钥", ErrSignature)
 	}
 	return nil

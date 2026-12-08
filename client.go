@@ -55,8 +55,7 @@ type Client struct {
 	appAuthToken string
 	httpClient   *http.Client
 
-	maxRetries   int
-	retryBackoff func(attempt int) time.Duration // 测试注入零退避
+	maxRetries int
 }
 
 // Option 定制 Client 的行为。
@@ -72,7 +71,7 @@ func WithBaseURL(u string) Option {
 	return func(c *Client) { c.baseURL = strings.TrimSuffix(u, "/") }
 }
 
-// WithHTTPClient 替换底层的 http.Client，可用于定制超时、代理或连接池。
+// WithHTTPClient 替换底层的 [http.Client]，可用于定制超时、代理或连接池。
 //
 // 不传时用 defaultHTTPClient：它针对"一个进程只跟支付宝一台网关说话"这个形态
 // 调过连接池，见该函数说明。自己传 client 时注意 Go 默认 Transport 的
@@ -81,9 +80,9 @@ func WithHTTPClient(h *http.Client) Option {
 	return func(c *Client) { c.httpClient = h }
 }
 
-// defaultHTTPClient 构造默认的 http.Client。
+// defaultHTTPClient 构造默认的 [http.Client]。
 //
-// Go 的 http.DefaultTransport 把 MaxIdleConnsPerHost 定成 2——那是为"一个进程跟很多
+// Go 的 [http.DefaultTransport] 把 MaxIdleConnsPerHost 定成 2——那是为"一个进程跟很多
 // 主机通信"设计的。支付 SDK 恰恰相反：整个进程只跟支付宝一台网关说话，2 条空闲连接
 // 意味着并发一旦超过 2，多出来的请求全在重建 TCP+TLS，延迟翻倍、TIME_WAIT 堆积。
 // 2026-09-07 对生产网关压测时用默认值跑不到 40 rps 以上，换成本配置后 640 rps
@@ -97,14 +96,15 @@ func WithHTTPClient(h *http.Client) Option {
 //   - ForceAttemptHTTP2：显式声明，避免自定义 Transport 时被静默降级到 HTTP/1.1
 //   - Client.Timeout 30s：整个请求（含读响应体）的上限，见 defaultTimeout
 func defaultHTTPClient() *http.Client {
+	// net.Dialer 只设两项，其余保持零值（含已废弃的 DualStack），所以不写字面量。
+	dialer := new(net.Dialer)
+	dialer.Timeout = 10 * time.Second
+	dialer.KeepAlive = 30 * time.Second
 	return &http.Client{
 		Timeout: defaultTimeout,
 		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   10 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           dialer.DialContext,
 			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          100,
 			MaxIdleConnsPerHost:   100,
@@ -158,9 +158,9 @@ func New(appID, privateKey, alipayPublicKey string, opts ...Option) (*Client, er
 		signer:       newSigner(appID, priv, ""),
 		alipayPubKey: pub,
 		baseURL:      ProductionURL,
+		appAuthToken: "",
 		httpClient:   defaultHTTPClient(),
 		maxRetries:   defaultMaxRetries,
-		retryBackoff: defaultRetryBackoff,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -199,8 +199,8 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		if attempt >= c.maxRetries || !Retryable(err) {
 			return err
 		}
-		if err := sleepCtx(ctx, c.retryBackoff(attempt)); err != nil {
-			return fmt.Errorf("alipay: %s: 重试等待被取消: %w", path, err)
+		if waitErr := sleepCtx(ctx, defaultRetryBackoff(attempt)); waitErr != nil {
+			return fmt.Errorf("alipay: %s: 重试等待被取消: %w", path, waitErr)
 		}
 	}
 }
@@ -226,7 +226,7 @@ func (c *Client) attempt(ctx context.Context, method, path, target string, body 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.appAuthToken != "" {
-		req.Header.Set("alipay-app-auth-token", c.appAuthToken)
+		req.Header.Set("Alipay-App-Auth-Token", c.appAuthToken)
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -251,7 +251,7 @@ func defaultRetryBackoff(attempt int) time.Duration {
 	// 200ms << 4 已经超过封顶值，指数到此为止：再往上移位会溢出成负数，
 	// rand.Int64N 收到负数直接 panic。WithMaxRetries 传个大数就能踩到。
 	d := min(retryBaseDelay<<min(max(attempt, 0), 4), retryMaxDelay)
-	return d + time.Duration(rand.Int64N(int64(d)/2+1))
+	return d + time.Duration(rand.Int64N(int64(d)/2+1)) //nolint:gosec // 退避抖动只为错开重试时刻，不涉及安全，不需要密码学随机数
 }
 
 // sleepCtx 等待 d，ctx 先结束则立刻返回其错误。
@@ -270,8 +270,8 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 func (c *Client) handleResponse(path string, resp *http.Response, body []byte, out any) error {
-	traceID := resp.Header.Get("alipay-trace-id")
-	signature := resp.Header.Get("alipay-signature")
+	traceID := resp.Header.Get("Alipay-Trace-Id")
+	signature := resp.Header.Get("Alipay-Signature")
 	success := resp.StatusCode >= 200 && resp.StatusCode < 300
 
 	// 验签规则：带了签名就必须验过；成功响应没带签名一律拒绝——它承载着金额
@@ -283,7 +283,7 @@ func (c *Client) handleResponse(path string, resp *http.Response, body []byte, o
 	// Indeterminate 兜住了。
 	if signature != "" {
 		if err := verifySignature(c.alipayPubKey,
-			resp.Header.Get("alipay-timestamp"), resp.Header.Get("alipay-nonce"),
+			resp.Header.Get("Alipay-Timestamp"), resp.Header.Get("Alipay-Nonce"),
 			signature, body); err != nil {
 			return fmt.Errorf("alipay: %s: %w", path, err)
 		}
@@ -305,8 +305,6 @@ func (c *Client) handleResponse(path string, resp *http.Response, body []byte, o
 
 // parseError 把错误响应解析成 *Error。
 func parseError(status int, traceID string, body []byte) error {
-	e := &Error{StatusCode: status, RequestID: traceID}
-
 	var payload struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -315,16 +313,24 @@ func parseError(status int, traceID string, body []byte) error {
 	if err := json.Unmarshal(body, &payload); err != nil || payload.Code == "" {
 		// 网关层面的错误（限流、鉴权失败、502 等）未必是这个格式，此时保留
 		// 原始报文，至少让调用方能看清发生了什么。
-		e.Code = Code(http.StatusText(status))
-		e.Message = strings.TrimSpace(string(body))
-		if e.Message == "" {
-			e.Message = fmt.Sprintf("HTTP %d，响应体为空", status)
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d，响应体为空", status)
 		}
-		return e
+		return &Error{
+			Code:       Code(http.StatusText(status)),
+			Message:    msg,
+			Links:      "",
+			StatusCode: status,
+			RequestID:  traceID,
+		}
 	}
 
-	e.Code = Code(payload.Code)
-	e.Message = payload.Message
-	e.Links = payload.Links
-	return e
+	return &Error{
+		Code:       Code(payload.Code),
+		Message:    payload.Message,
+		Links:      payload.Links,
+		StatusCode: status,
+		RequestID:  traceID,
+	}
 }

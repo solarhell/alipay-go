@@ -38,7 +38,7 @@ func (e *Error) Error() string {
 	return msg
 }
 
-// indeterminateCodes 收录"支付宝没能给出确定答复"的错误码。
+// isIndeterminateCode 报告 c 是否属于"支付宝没能给出确定答复"的错误码。
 //
 // 这个集合宁可多收不可漏收：多收一个，调用方多查一次订单，代价是一次免费的
 // 查询请求；漏收一个，调用方把"其实已经成功"当成失败重发，代价是重复下单或
@@ -46,27 +46,31 @@ func (e *Error) Error() string {
 //
 // ACQ.SYSTEM_ERROR 是官方文档点名要求这样处理的：收到后应立即调用
 // alipay.trade.query 确认订单状态，再决定下一步，而不是直接重试。
-var indeterminateCodes = map[Code]bool{
-	CodeACQSystemError: true,
-	// 网关公共码里的"服务暂不可用（业务系统不可用）"，即 v1 的 isp.unknow-error：
-	// 网关把请求转给了业务系统，业务系统没答上来。请求可能已经执行，写操作必须先查。
-	CodeUnknowError: true,
+func isIndeterminateCode(c Code) bool {
+	return slices.Contains([]Code{
+		CodeACQSystemError,
+		// 网关公共码里的"服务暂不可用（业务系统不可用）"，即 v1 的 isp.unknow-error：
+		// 网关把请求转给了业务系统，业务系统没答上来。请求可能已经执行，写操作必须先查。
+		CodeUnknowError,
+	}, c)
 }
 
-// retryableCodes 收录可以原样重试的错误码。
+// isRetryableCode 报告 c 是否属于可以原样重试的错误码。
 //
 // 判据是"支付宝明确拒绝了这次请求、请求没有产生任何副作用"——限流就是典型：
 // 请求压根没被执行，退避之后重发是安全的。有副作用嫌疑的一律不放进来。
-var retryableCodes = map[Code]bool{
-	// 网关公共码：应用级 / 接口级调用次数或频率超限，请求在网关就被拒了，没有副作用
-	// （v1 写法 isv.app-call-limited / isv.method-call-limited）。尚无线上样本。
-	CodeAppCallLimited:    true,
-	CodeMethodCallLimited: true,
-	// 账单域业务码里的限流。SYSTEM_RATE_LIMIT 有线上样本：2026-09-07 对生产网关的
-	// 账单下载地址查询压到约 2000 rps 时返回 HTTP 400、message「系统流量超限」——
-	// 规范原样。这是系统级流控，不是按应用计的配额。USER_RATE_LIMIT 尚未观测到。
-	CodeSystemRateLimit: true,
-	CodeUserRateLimit:   true,
+func isRetryableCode(c Code) bool {
+	return slices.Contains([]Code{
+		// 网关公共码：应用级 / 接口级调用次数或频率超限，请求在网关就被拒了，没有副作用
+		// （v1 写法 isv.app-call-limited / isv.method-call-limited）。尚无线上样本。
+		CodeAppCallLimited,
+		CodeMethodCallLimited,
+		// 账单域业务码里的限流。SYSTEM_RATE_LIMIT 有线上样本：2026-09-07 对生产网关的
+		// 账单下载地址查询压到约 2000 rps 时返回 HTTP 400、message「系统流量超限」——
+		// 规范原样。这是系统级流控，不是按应用计的配额。USER_RATE_LIMIT 尚未观测到。
+		CodeSystemRateLimit,
+		CodeUserRateLimit,
+	}, c)
 }
 
 // Indeterminate 报告这次请求的最终结果是否未知。
@@ -76,14 +80,14 @@ var retryableCodes = map[Code]bool{
 // alipay.trade.fastpay.refund.query），根据查询结果决定后续，绝不能当作失败
 // 直接重发。对查询、账单下载这类只读接口，重试本身无害，可以忽略本方法。
 func (e *Error) Indeterminate() bool {
-	if retryableCodes[e.Code] {
+	if isRetryableCode(e.Code) {
 		// 码表明确说这是网关就地拒绝、没有副作用（限流），这比"5xx 即未知"的启发式
 		// 可信：限流码伴随的 HTTP 状态码没有线上样本，不能让一个未知的状态码把一个
 		// 已知的结论推翻成"结果未知"，那会让调用方对一次明明可以直接重试的限流去
 		// 白查一遍订单。
 		return false
 	}
-	return indeterminateCodes[e.Code] || e.StatusCode >= 500
+	return isIndeterminateCode(e.Code) || e.StatusCode >= http.StatusInternalServerError
 }
 
 // Retryable 报告能否原样重试这次请求。
@@ -94,7 +98,7 @@ func (e *Error) Retryable() bool {
 	if e.Indeterminate() {
 		return false
 	}
-	return retryableCodes[e.Code] || e.StatusCode == http.StatusTooManyRequests
+	return isRetryableCode(e.Code) || e.StatusCode == http.StatusTooManyRequests
 }
 
 // TransportError 表示这次请求没能拿到一个完整的 HTTP 响应——连接失败、超时、
@@ -127,7 +131,7 @@ type retryable interface{ Retryable() bool }
 
 // Indeterminate 报告 err 是否意味着请求结果未知。
 //
-// 它会沿 errors.As 的链路查找，因此调用方包装过的错误同样能被正确识别。
+// 它会沿 [errors.As] 的链路查找，因此调用方包装过的错误同样能被正确识别。
 func Indeterminate(err error) bool {
 	var target indeterminate
 	return errors.As(err, &target) && target.Indeterminate()

@@ -2,6 +2,7 @@ package alipay
 
 import (
 	"crypto"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
@@ -9,8 +10,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-
-	"crypto/rsa"
 )
 
 // NotifySuccess 是处理完异步通知后必须回给支付宝的响应体。
@@ -40,7 +39,7 @@ func (c *Client) ParseNotification(r *http.Request) (*Notification, error) {
 	return c.VerifyNotification(r.PostForm)
 }
 
-// VerifyNotification 验证一组已解析的通知参数，供不便直接交出 *http.Request
+// VerifyNotification 验证一组已解析的通知参数，供不便直接交出 [*http.Request]
 // 的场景使用（例如通知先落了队列）。
 func (c *Client) VerifyNotification(values url.Values) (*Notification, error) {
 	sign := values.Get("sign")
@@ -89,7 +88,7 @@ func verifyNotifySign(pub *rsa.PublicKey, values url.Values, sign string) error 
 		return fmt.Errorf("%w: 异步通知的 sign 不是合法的 base64", ErrSignature)
 	}
 	digest := sha256.Sum256([]byte(sb.String()))
-	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], raw); err != nil {
+	if rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], raw) != nil {
 		return fmt.Errorf("%w: 异步通知验签失败，可能被伪造，也可能配置了错误的支付宝公钥", ErrSignature)
 	}
 	return nil

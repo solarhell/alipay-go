@@ -1,4 +1,4 @@
-package alipay
+package alipay_test
 
 import (
 	"crypto/ecdsa"
@@ -6,22 +6,20 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"strings"
 	"testing"
-)
 
-func pemEncode(t *testing.T, typ string, der []byte) string {
-	t.Helper()
-	return string(pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}))
-}
+	"github.com/solarhell/alipay-go"
+)
 
 // TestParsePrivateKey 覆盖开发者手里可能拿到的每一种私钥形态。
 //
 // 支付宝的密钥工具按语言给不同格式，控制台复制出来的又往往没有 PEM 头，
 // 认不出来就会被当成"私钥格式不对"排查半天——skill 里专门为此立了条规矩。
 func TestParsePrivateKey(t *testing.T) {
-	k := key(t)
+	t.Parallel()
+
+	k := appKey(t)
 	pkcs1 := x509.MarshalPKCS1PrivateKey(k)
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(k)
 	if err != nil {
@@ -39,9 +37,10 @@ func TestParsePrivateKey(t *testing.T) {
 	}
 	for name, input := range accepted {
 		t.Run(name, func(t *testing.T) {
-			got, err := ParsePrivateKey(input)
-			if err != nil {
-				t.Fatalf("应当被接受，却报错: %v", err)
+			t.Parallel()
+			got, parseErr := alipay.ParsePrivateKey(input)
+			if parseErr != nil {
+				t.Fatalf("应当被接受，却报错: %v", parseErr)
 			}
 			if !got.Equal(k) {
 				t.Error("解析出的私钥与原始密钥不一致")
@@ -74,17 +73,22 @@ func TestParsePrivateKey(t *testing.T) {
 	}
 	for name, input := range rejected {
 		t.Run(name, func(t *testing.T) {
-			if _, err := ParsePrivateKey(input); err == nil {
+			t.Parallel()
+			_, parseErr := alipay.ParsePrivateKey(input)
+			if parseErr == nil {
 				t.Fatal("应当被拒绝，却解析成功了")
-			} else if !strings.Contains(err.Error(), "alipay:") {
-				t.Errorf("错误信息缺少 alipay 前缀: %v", err)
+			}
+			if !strings.Contains(parseErr.Error(), "alipay:") {
+				t.Errorf("错误信息缺少 alipay 前缀: %v", parseErr)
 			}
 		})
 	}
 }
 
 func TestParsePublicKey(t *testing.T) {
-	k := key(t)
+	t.Parallel()
+
+	k := appKey(t)
 	pkix, err := x509.MarshalPKIXPublicKey(&k.PublicKey)
 	if err != nil {
 		t.Fatalf("编码 PKIX: %v", err)
@@ -99,9 +103,10 @@ func TestParsePublicKey(t *testing.T) {
 	}
 	for name, input := range accepted {
 		t.Run(name, func(t *testing.T) {
-			got, err := ParsePublicKey(input)
-			if err != nil {
-				t.Fatalf("应当被接受，却报错: %v", err)
+			t.Parallel()
+			got, parseErr := alipay.ParsePublicKey(input)
+			if parseErr != nil {
+				t.Fatalf("应当被接受，却报错: %v", parseErr)
 			}
 			if !got.Equal(&k.PublicKey) {
 				t.Error("解析出的公钥与原始公钥不一致")
@@ -116,7 +121,8 @@ func TestParsePublicKey(t *testing.T) {
 		"误填了私钥": pemEncode(t, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(k)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := ParsePublicKey(input); err == nil {
+			t.Parallel()
+			if _, parseErr := alipay.ParsePublicKey(input); parseErr == nil {
 				t.Fatal("应当被拒绝，却解析成功了")
 			}
 		})
