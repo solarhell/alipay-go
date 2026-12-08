@@ -191,9 +191,13 @@ func TestWithBaseURLTrimsTrailingSlash(t *testing.T) {
 
 	targets := make(chan string, 1)
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got, ok := verifyRequest(t, r); ok {
-			targets <- got.target
+		got, ok := verifyRequest(t, r)
+		if !ok {
+			// 验签失败回 401，让调用方当场报错，而不是拿到成功响应后再去等一个不会来的结果。
+			w.WriteHeader(http.StatusUnauthorized)
+			return
 		}
+		targets <- got.target
 		writeSigned(t, w, `{}`)
 	}))
 	hc := srv.Client()

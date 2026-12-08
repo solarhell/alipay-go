@@ -118,9 +118,13 @@ func TestAuthString(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				auths := make(chan string, 1)
 				c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-					if got, ok := verifyRequest(t, r); ok {
-						auths <- got.authString
+					got, ok := verifyRequest(t, r)
+					if !ok {
+						// 验签失败回 401，让调用方当场报错，而不是拿到成功响应后再去等一个不会来的结果。
+						w.WriteHeader(http.StatusUnauthorized)
+						return
 					}
+					auths <- got.authString
 					writeSigned(t, w, `{}`)
 				}, tt.opts...)
 
@@ -145,19 +149,23 @@ func TestNonceUniquePerRequest(t *testing.T) {
 		seen = map[string]bool{}
 	)
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if got, ok := verifyRequest(t, r); ok {
-			m := nonceRe.FindStringSubmatch(got.authString)
-			mu.Lock()
-			switch {
-			case m == nil:
-				t.Errorf("nonce 不是合法的 UUID v4: %q", got.authString)
-			case seen[m[1]]:
-				t.Errorf("nonce 重复: %q", m[1])
-			default:
-				seen[m[1]] = true
-			}
-			mu.Unlock()
+		got, ok := verifyRequest(t, r)
+		if !ok {
+			// 验签失败回 401，让调用方当场报错，而不是拿到成功响应后再去等一个不会来的结果。
+			w.WriteHeader(http.StatusUnauthorized)
+			return
 		}
+		m := nonceRe.FindStringSubmatch(got.authString)
+		mu.Lock()
+		switch {
+		case m == nil:
+			t.Errorf("nonce 不是合法的 UUID v4: %q", got.authString)
+		case seen[m[1]]:
+			t.Errorf("nonce 重复: %q", m[1])
+		default:
+			seen[m[1]] = true
+		}
+		mu.Unlock()
 		writeSigned(t, w, `{}`)
 	})
 
