@@ -21,7 +21,6 @@ import (
 // 万一将来某个在用的类型引用了被删的类型，编译会立刻失败——这正是想要的：
 // 剪枝出了错要当场知道，而不是留一个静悄悄的错误产物。
 func prune(f *ast.File, fset *token.FileSet, src []byte) ([]byte, int, error) {
-	type span struct{ start, end int }
 	var cuts []span
 	removed := 0
 
@@ -30,61 +29,85 @@ func prune(f *ast.File, fset *token.FileSet, src []byte) ([]byte, int, error) {
 		if doc != nil {
 			start = doc.Pos()
 		}
-		cuts = append(cuts, span{fset.Position(start).Offset, fset.Position(node.End()).Offset})
+		cuts = append(cuts, span{start: fset.Position(start).Offset, end: fset.Position(node.End()).Offset})
 	}
-
-	isDead := func(name string) bool { return strings.HasSuffix(name, "DefaultResponse") }
 
 	for _, decl := range f.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
-			if d.Recv == nil || len(d.Recv.List) == 0 {
-				continue
-			}
-			typ := d.Recv.List[0].Type
-			if star, ok := typ.(*ast.StarExpr); ok {
-				typ = star.X
-			}
-			if ident, ok := typ.(*ast.Ident); ok && isDead(ident.Name) {
+			if isDeadMethod(d) {
 				cut(d, d.Doc)
 				removed++
 			}
 		case *ast.GenDecl:
-			if d.Tok != token.TYPE {
-				continue
-			}
-			// 生成的代码里类型各自成块，整块删除即可；真出现混合块就报错，
-			// 而不是删掉一半留下语法残骸。
-			dead, live := 0, 0
-			for _, spec := range d.Specs {
-				if ts, ok := spec.(*ast.TypeSpec); ok && isDead(ts.Name.Name) {
-					dead++
-				} else {
-					live++
-				}
-			}
-			if dead > 0 && live > 0 {
-				return nil, 0, fmt.Errorf("%s: 待删类型与保留类型同处一个声明块，剪枝逻辑需要修订",
-					fset.Position(d.Pos()))
+			dead, err := deadTypes(d, fset)
+			if err != nil {
+				return nil, 0, err
 			}
 			if dead > 0 {
 				cut(d, d.Doc)
 				removed += dead
 			}
+		default:
 		}
 	}
 
-	sort.Slice(cuts, func(i, j int) bool { return cuts[i].start > cuts[j].start })
-	out := src
-	for _, c := range cuts {
-		out = append(out[:c.start:c.start], out[c.end:]...)
-	}
-
-	out, err := dropUnusedImports(out)
+	out, err := dropUnusedImports(applyCuts(src, cuts))
 	if err != nil {
 		return nil, 0, err
 	}
 	return out, removed, nil
+}
+
+// span 是源码中待删除的一段字节区间 [start, end)。
+type span struct{ start, end int }
+
+// isDead 报告类型名是否属于要剪掉的 DefaultResponse 包装。
+func isDead(name string) bool { return strings.HasSuffix(name, "DefaultResponse") }
+
+// isDeadMethod 报告 d 是否为待删类型上的方法。
+func isDeadMethod(d *ast.FuncDecl) bool {
+	if d.Recv == nil || len(d.Recv.List) == 0 {
+		return false
+	}
+	typ := d.Recv.List[0].Type
+	if star, ok := typ.(*ast.StarExpr); ok {
+		typ = star.X
+	}
+	ident, ok := typ.(*ast.Ident)
+	return ok && isDead(ident.Name)
+}
+
+// deadTypes 返回 type 声明块中待删类型的个数，非 type 块返回 0。
+//
+// 生成的代码里类型各自成块，整块删除即可；真出现混合块就报错，
+// 而不是删掉一半留下语法残骸。
+func deadTypes(d *ast.GenDecl, fset *token.FileSet) (int, error) {
+	if d.Tok != token.TYPE {
+		return 0, nil
+	}
+	dead, live := 0, 0
+	for _, spec := range d.Specs {
+		if ts, ok := spec.(*ast.TypeSpec); ok && isDead(ts.Name.Name) {
+			dead++
+		} else {
+			live++
+		}
+	}
+	if dead > 0 && live > 0 {
+		return 0, fmt.Errorf("%s: 待删类型与保留类型同处一个声明块，剪枝逻辑需要修订",
+			fset.Position(d.Pos()))
+	}
+	return dead, nil
+}
+
+// applyCuts 从后往前删掉各区间，避免前面的删除让后面的偏移失效。
+func applyCuts(src []byte, cuts []span) []byte {
+	sort.Slice(cuts, func(i, j int) bool { return cuts[i].start > cuts[j].start })
+	for _, c := range cuts {
+		src = append(src[:c.start:c.start], src[c.end:]...)
+	}
+	return src
 }
 
 // dropUnusedImports 摘掉剪枝后不再被引用的 import。
@@ -98,48 +121,55 @@ func dropUnusedImports(src []byte) ([]byte, error) {
 		return nil, fmt.Errorf("重新解析剪枝结果: %w", err)
 	}
 
-	used := map[string]bool{}
-	ast.Inspect(f, func(n ast.Node) bool {
-		if sel, ok := n.(*ast.SelectorExpr); ok {
-			if ident, ok := sel.X.(*ast.Ident); ok {
-				used[ident.Name] = true
-			}
-		}
-		return true
-	})
-
-	var cuts [][2]int
+	used := usedQualifiers(f)
+	var cuts []span
 	for _, decl := range f.Decls {
 		gen, ok := decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.IMPORT {
 			continue
 		}
-		dead := 0
+		var dead []span
 		for _, spec := range gen.Specs {
-			imp := spec.(*ast.ImportSpec)
-			name := strings.Trim(imp.Path.Value, `"`)
-			if imp.Name != nil {
-				name = imp.Name.Name
-			} else if i := strings.LastIndex(name, "/"); i >= 0 {
-				name = name[i+1:]
-			}
-			if !used[name] {
-				dead++
-				cuts = append(cuts, [2]int{fset.Position(imp.Pos()).Offset, fset.Position(imp.End()).Offset})
+			imp, isImport := spec.(*ast.ImportSpec)
+			if isImport && !used[importName(imp)] {
+				dead = append(dead, span{start: fset.Position(imp.Pos()).Offset, end: fset.Position(imp.End()).Offset})
 			}
 		}
 		// import 块被清空时连块一起删，免得留下一个空的 import ()。
-		if dead == len(gen.Specs) {
-			cuts = cuts[:len(cuts)-dead]
-			cuts = append(cuts, [2]int{fset.Position(gen.Pos()).Offset, fset.Position(gen.End()).Offset})
+		if len(dead) == len(gen.Specs) {
+			dead = []span{{start: fset.Position(gen.Pos()).Offset, end: fset.Position(gen.End()).Offset}}
 		}
+		cuts = append(cuts, dead...)
 	}
 
-	sort.Slice(cuts, func(i, j int) bool { return cuts[i][0] > cuts[j][0] })
-	for _, c := range cuts {
-		src = append(src[:c[0]:c[0]], src[c[1]:]...)
-	}
-	return src, nil
+	return applyCuts(src, cuts), nil
 }
 
-func writeFile(path string, data []byte) error { return os.WriteFile(path, data, 0o644) }
+// usedQualifiers 收集代码里以 X.Sel 形式出现的所有 X，即实际被引用的包名。
+func usedQualifiers(f *ast.File) map[string]bool {
+	used := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if ident, isIdent := sel.X.(*ast.Ident); isIdent {
+				used[ident.Name] = true
+			}
+		}
+		return true
+	})
+	return used
+}
+
+// importName 返回 import 在代码里使用的包名：有别名用别名，否则取路径末段。
+func importName(imp *ast.ImportSpec) string {
+	if imp.Name != nil {
+		return imp.Name.Name
+	}
+	name := strings.Trim(imp.Path.Value, `"`)
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	return name
+}
+
+// writeFile 写出生成的源码文件。已存在的文件保留原有权限，0600 只作用于新建文件。
+func writeFile(path string, data []byte) error { return os.WriteFile(path, data, 0o600) }
